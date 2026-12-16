@@ -3,7 +3,7 @@ import { ChevronDown, Mail } from 'lucide-react'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu.tsx'
 import { getUser, logout } from '@/lib/auth.tsx'
 import { LOGO_MARK_IMAGE_PATH, SITE_NAME } from '@/data/site/site.tsx'
-import { ensureMailAccess, MAIL_REFRESH_INTERVAL_MS, openMailWindow, resolveMailboxAddress, sumUnreadMail } from '@/lib/mail.tsx'
+import { ensureMailAccess, MAIL_REFRESH_INTERVAL_MS, openMailWindow, resolveMailboxAddress, sumUnreadMail, type MailView } from '@/lib/mail.tsx'
 import type { PageNavigationTarget } from '@/types/page-content.tsx'
 
 interface UserMenuProps {
@@ -76,6 +76,13 @@ export function UserMenu({ user, navigateTo, onLoggedOut }: UserMenuProps) {
 
   if (!user) return null
 
+  function openMail(view: MailView): void {
+    setMailOpening(true)
+    void openMailWindow(view)
+      .catch(() => window.alert('Не удалось открыть почту. Проверьте, разрешены ли всплывающие окна, и повторите попытку.'))
+      .finally(() => setMailOpening(false))
+  }
+
   const visibleUnreadCount = unreadMailCount && unreadMailCount > 0 ? Math.min(unreadMailCount, 99) : null
 
   return (
@@ -83,12 +90,7 @@ export function UserMenu({ user, navigateTo, onLoggedOut }: UserMenuProps) {
       <button
         type="button"
         disabled={mailOpening}
-        onClick={() => {
-          setMailOpening(true)
-          void openMailWindow()
-            .catch(() => window.alert('Не удалось открыть почту. Разрешите всплывающие окна и повторите попытку.'))
-            .finally(() => setMailOpening(false))
-        }}
+        onClick={() => openMail('inbox')}
         aria-label="Открыть рабочую почту"
         title="Открыть рабочую почту в новой вкладке"
         className="relative flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-full border border-cyan-400/35 bg-[#050510bf] text-[#e8f8ff] shadow-[0_0_14px_rgba(0,255,255,0.15)] backdrop-blur-md transition-[border-color,color,box-shadow,transform] hover:scale-105 hover:border-cyan-400/75 hover:text-cyan-200 hover:shadow-[0_0_22px_rgba(0,255,255,0.35)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300 disabled:cursor-wait disabled:opacity-60"
@@ -133,6 +135,13 @@ export function UserMenu({ user, navigateTo, onLoggedOut }: UserMenuProps) {
             className="cursor-pointer rounded-[11px] px-4.5 py-3.5 text-base text-[#e8f8ff] focus:bg-cyan-400/12 focus:text-[#e8f8ff]"
           >
             Личный кабинет
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            disabled={mailOpening}
+            onSelect={() => openMail('accounts')}
+            className="cursor-pointer rounded-[11px] px-4.5 py-3.5 text-base text-[#e8f8ff]/90 focus:bg-cyan-400/12 focus:text-[#e8f8ff]"
+          >
+            Почтовые аккаунты
           </DropdownMenuItem>
           <DropdownMenuItem
             onClick={() => {

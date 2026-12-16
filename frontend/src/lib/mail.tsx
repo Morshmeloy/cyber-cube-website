@@ -21,16 +21,44 @@ export function ensureMailAccess(): Promise<void> {
   return mailSessionPromise
 }
 
-/** Open a tab synchronously (to satisfy popup blockers), then navigate only
- * after the server has issued the protected mail-gateway cookie. */
-export async function openMailWindow(): Promise<void> {
+export type MailView = 'inbox' | 'accounts'
+
+async function resolveAccountSettingsUrl(): Promise<string> {
+  try {
+    // SOGo redirects an authenticated request to the active user's module.
+    // The portal login and the SOGo user in that URL can be different.
+    const response = await fetch('/SOGo/so/', {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      mode: 'same-origin',
+      signal: AbortSignal.timeout(5_000),
+    })
+    void response.body?.cancel().catch(() => undefined)
+    if (!response.ok) return MAIL_UI_URL
+
+    const { origin, pathname } = new URL(response.url)
+    const match = pathname.match(/^\/SOGo\/so\/([^/]+)\/(?:Mail|Calendar|Contacts)(?:\/|$)/)
+    if (origin !== window.location.origin || !match) return MAIL_UI_URL
+
+    return `/SOGo/so/${match[1]}/Preferences#!/mailer`
+  } catch {
+    // The normal mail entry point can start a SOGo session if needed.
+    return MAIL_UI_URL
+  }
+}
+
+/** Open a tab synchronously to satisfy popup blockers, then navigate once the
+ * site has issued the protected mail-gateway cookie. */
+export async function openMailWindow(view: MailView = 'inbox'): Promise<void> {
   const popup = window.open('about:blank', '_blank')
   if (!popup) throw new Error('MAIL_POPUP_BLOCKED')
 
   popup.opener = null
   try {
     await ensureMailAccess()
-    if (!popup.closed) popup.location.replace(MAIL_UI_URL)
+    if (popup.closed) return
+    const destination = view === 'accounts' ? await resolveAccountSettingsUrl() : MAIL_UI_URL
+    if (!popup.closed) popup.location.replace(destination)
   } catch (error) {
     popup.close()
     throw error
