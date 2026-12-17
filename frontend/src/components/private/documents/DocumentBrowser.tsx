@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
-import { ArrowUp, ChevronRight, Download, FileText, Folder, FolderOpen, FolderPlus, House, Link, Link2Off, Upload } from 'lucide-react'
+import { ArrowUp, ChevronRight, Download, FileText, Folder, FolderOpen, FolderPlus, House, Link, Link2Off, MoreVertical, Pencil, Trash2, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { Spinner } from '@/components/ui/spinner.tsx'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu.tsx'
 import {
   documentError, downloadDocument, fetchDocumentDirectory, setDocumentSharing,
   type DocumentDirectory, type DocumentItem, type DocumentScope, type FolderItem,
 } from '@/lib/documents-api.tsx'
-import { DocumentCreateDialog, DocumentPreview } from './DocumentDialogs.tsx'
+import { DocumentCreateDialog, DocumentDeleteDialog, DocumentPreview } from './DocumentDialogs.tsx'
 
 export type DocumentLayout = 'list' | 'grid'
 const buttonClass = 'inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-current/15 px-3 py-1.5 text-sm font-medium hover:bg-current/5 disabled:opacity-45'
@@ -26,21 +27,22 @@ interface BrowserEntryProps {
   entry: BrowserItem
   layout: DocumentLayout
   canEdit: boolean
-  parentShared: boolean
+  canShare: boolean
   saving: boolean
   onOpen: () => void
   onDownload: (file: DocumentItem) => void
   onShare: () => void
+  onRename: () => void
+  onDelete: () => void
 }
 
-function BrowserEntry({ entry, layout, canEdit, parentShared, saving, onOpen, onDownload, onShare }: BrowserEntryProps) {
+function BrowserEntry({ entry, layout, canEdit, canShare, saving, onOpen, onDownload, onShare, onRename, onDelete }: BrowserEntryProps) {
   const file = entry.kind === 'files' ? entry.item : null
   const title = entry.kind === 'folders' ? entry.item.name : entry.item.title
   const Icon = file ? FileText : Folder
   const { is_shared: shared, is_effectively_shared: visible } = entry.item
-  const shareAction = shared
-    ? (parentShared ? 'Закрыть отдельный доступ' : 'Закрыть общий доступ')
-    : (parentShared ? 'Открыть доступ отдельно' : 'Открыть общий доступ')
+  const shareAction = visible ? 'Закрыть общий доступ' : 'Открыть общий доступ'
+  const ShareIcon = visible ? Link2Off : Link
   const metadata = file
     ? `${formatSize(file.size_bytes)} · ${dateFormatter.format(new Date(file.created_at))}`
     : 'Папка'
@@ -60,9 +62,16 @@ function BrowserEntry({ entry, layout, canEdit, parentShared, saving, onOpen, on
       {(file || canEdit) && (
         <div className={`flex shrink-0 items-center gap-1 ${grid ? 'justify-end border-t border-current/10 pt-1' : ''}`}>
           {file && <button type="button" className={iconButtonClass} title="Скачать файл" aria-label={`Скачать ${title}`} onClick={() => onDownload(file)}><Download size={17} /></button>}
-          {canEdit && <button type="button" className={iconButtonClass} title={shareAction} aria-label={`${shareAction}: ${title}`} aria-pressed={shared} disabled={saving} onClick={onShare}>
-            {shared ? <Link2Off size={17} /> : <Link size={17} />}
-          </button>}
+          {canEdit && <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button type="button" className={iconButtonClass} disabled={saving} title="Действия" aria-label={`Действия: ${title}`}><MoreVertical size={18} /></button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="z-[70]">
+              {!file && <DropdownMenuItem onSelect={onRename}><Pencil />Переименовать папку</DropdownMenuItem>}
+              <DropdownMenuItem disabled={!canShare} onSelect={onShare}><ShareIcon />{shareAction}</DropdownMenuItem>
+              <DropdownMenuItem variant="destructive" onSelect={onDelete}><Trash2 />{file ? 'Удалить файл' : 'Удалить папку'}</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>}
         </div>
       )}
     </li>
@@ -81,6 +90,8 @@ export function DocumentBrowser({ ownerId, scope, rootLabel, layout }: DocumentB
   const [revision, setRevision] = useState(0)
   const [load, setLoad] = useState<{ key: string; data: DocumentDirectory } | { key: string; error: string } | null>(null)
   const [create, setCreate] = useState<'folder' | 'file' | null>(null)
+  const [rename, setRename] = useState<FolderItem | null>(null)
+  const [deleting, setDeleting] = useState<BrowserItem | null>(null)
   const [preview, setPreview] = useState<DocumentItem | null>(null)
   const [savingShare, setSavingShare] = useState(false)
   const canEdit = scope === 'mine'
@@ -115,11 +126,13 @@ export function DocumentBrowser({ ownerId, scope, rootLabel, layout }: DocumentB
 
   async function changeSharing(entry: BrowserItem) {
     if (savingShare) return
-    const share = !entry.item.is_shared
+    const share = !entry.item.is_effectively_shared
     setSavingShare(true)
     try {
       await setDocumentSharing(entry.kind, entry.item.id, share)
-      toast.success(share ? 'Общий доступ открыт.' : directory?.is_effectively_shared ? 'Доступ через общую папку сохранён.' : 'Общий доступ закрыт.')
+      toast.success(entry.kind === 'folders'
+        ? (share ? 'Открыт доступ к папке и её содержимому.' : 'Доступ к папке и её содержимому закрыт.')
+        : (share ? 'Общий доступ открыт.' : 'Общий доступ закрыт.'))
       setRevision((value) => value + 1)
     } catch (error) {
       toast.error(documentError(error, 'Не удалось изменить доступ.'))
@@ -152,7 +165,8 @@ export function DocumentBrowser({ ownerId, scope, rootLabel, layout }: DocumentB
           <button type="button" className={buttonClass} onClick={() => setCreate('file')}><Upload size={16} />Загрузить файл</button>
         </div>}
       </div>
-      {canEdit && directory?.is_effectively_shared && <p className="mb-3 text-xs opacity-70">Содержимое этой папки доступно коллегам.</p>}
+      {canEdit && directory?.is_effectively_shared && <p className="mb-3 text-xs opacity-70">Общий доступ к этой папке открыт.</p>}
+      {canEdit && directory?.sharing_blocked && <p className="mb-3 text-xs opacity-70">Общий доступ к этой папке и её содержимому закрыт.</p>}
       {!current && <p role="status" className="flex items-center gap-2 p-4"><Spinner /> Открываем папку…</p>}
       {current && 'error' in current && <div className="space-y-2 rounded-xl border border-current/15 p-4">
         <p role="alert">{current.error}</p>
@@ -161,8 +175,10 @@ export function DocumentBrowser({ ownerId, scope, rootLabel, layout }: DocumentB
       {directory && (entries.length ? (
         <ul className={layout === 'grid' ? 'grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5' : 'overflow-hidden rounded-xl border border-current/12'}>
           {entries.map((entry) => <BrowserEntry key={`${entry.kind}:${entry.item.id}`} entry={entry} layout={layout} canEdit={canEdit}
-            parentShared={directory.is_effectively_shared} saving={savingShare} onOpen={() => open(entry)}
-            onDownload={(file) => void download(file)} onShare={() => void changeSharing(entry)} />)}
+            canShare={!directory.sharing_blocked && (entry.kind === 'folders' || !directory.is_effectively_shared)}
+            saving={savingShare} onOpen={() => open(entry)} onDownload={(file) => void download(file)}
+            onShare={() => void changeSharing(entry)} onRename={() => { if (entry.kind === 'folders') setRename(entry.item) }}
+            onDelete={() => setDeleting(entry)} />)}
         </ul>
       ) : <div className="grid min-h-40 place-content-center justify-items-center gap-2 rounded-xl border border-dashed border-current/20 p-5 text-center text-sm opacity-70">
         <FolderOpen size={29} aria-hidden="true" />{scope === 'shared' && folderId === null ? 'Открытых документов нет.' : 'Эта папка пока пуста.'}
@@ -171,6 +187,17 @@ export function DocumentBrowser({ ownerId, scope, rootLabel, layout }: DocumentB
         setCreate(null)
         setRevision((value) => value + 1)
       }} />}
+      {rename && <DocumentCreateDialog mode="rename" folderId={rename.id} initialName={rename.name} location={rename.name}
+        onClose={() => setRename(null)} onCreated={() => {
+          setRename(null)
+          setRevision((value) => value + 1)
+        }} />}
+      {deleting && <DocumentDeleteDialog kind={deleting.kind} id={deleting.item.id}
+        title={deleting.kind === 'folders' ? deleting.item.name : deleting.item.title}
+        onClose={() => setDeleting(null)} onDeleted={() => {
+          setDeleting(null)
+          setRevision((value) => value + 1)
+        }} />}
       {preview && <DocumentPreview key={preview.id} file={preview} onClose={() => setPreview(null)} onDownload={(file) => void download(file)} />}
     </section>
   )

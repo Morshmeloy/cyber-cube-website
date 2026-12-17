@@ -3,26 +3,31 @@ import { Download, Maximize, Minimize } from 'lucide-react'
 import { Spinner } from '@/components/ui/spinner.tsx'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog.tsx'
 import {
-  createDocumentFolder, documentError, fetchDocumentPreviewUrl, uploadDocument, type DocumentItem,
+  createDocumentFolder, deleteDocumentItem, documentError, fetchDocumentPreviewUrl, renameDocumentFolder, uploadDocument,
+  type DocumentItem, type DocumentKind,
 } from '@/lib/documents-api.tsx'
 
 const dialogClass = 'bg-[var(--cab-panel)] text-[var(--cab-text)] ring-[var(--cab-text)]/20'
 const fieldClass = 'block w-full rounded-lg border border-current/20 bg-[var(--cab-field-bg)] px-3 py-2'
 
 interface DocumentCreateDialogProps {
-  mode: 'folder' | 'file'
+  mode: 'folder' | 'file' | 'rename'
+  initialName?: string
   folderId: number | null
   location: string
   onClose: () => void
   onCreated: () => void
 }
 
-export function DocumentCreateDialog({ mode, folderId, location, onClose, onCreated }: DocumentCreateDialogProps) {
-  const [name, setName] = useState('')
+export function DocumentCreateDialog({ mode, folderId, location, initialName = '', onClose, onCreated }: DocumentCreateDialogProps) {
+  const [name, setName] = useState(initialName)
   const [file, setFile] = useState<File | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const isFolder = mode === 'folder'
+  const isFolder = mode !== 'file'
+  const heading = { folder: 'Новая папка', file: 'Загрузить файл', rename: 'Переименовать папку' }[mode]
+  const submitLabel = { folder: 'Создать папку', file: 'Загрузить', rename: 'Сохранить' }[mode]
+  const errorLabel = { folder: 'Не удалось создать папку.', file: 'Не удалось загрузить файл.', rename: 'Не удалось переименовать папку.' }[mode]
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -31,11 +36,12 @@ export function DocumentCreateDialog({ mode, folderId, location, onClose, onCrea
     setSaving(true)
     setError('')
     try {
-      if (isFolder) await createDocumentFolder(title, folderId)
+      if (mode === 'rename' && folderId !== null) await renameDocumentFolder(folderId, title)
+      else if (mode === 'folder') await createDocumentFolder(title, folderId)
       else if (file) await uploadDocument(file, title, folderId)
       onCreated()
     } catch (reason) {
-      setError(documentError(reason, isFolder ? 'Не удалось создать папку.' : 'Не удалось загрузить файл.'))
+      setError(documentError(reason, errorLabel))
     } finally {
       setSaving(false)
     }
@@ -44,8 +50,8 @@ export function DocumentCreateDialog({ mode, folderId, location, onClose, onCrea
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose() }}>
       <DialogContent className={dialogClass} showCloseButton={false}>
-        <DialogTitle className="text-lg font-semibold">{isFolder ? 'Новая папка' : 'Загрузить файл'}</DialogTitle>
-        <DialogDescription className="break-words text-[var(--cab-text)]/65">Место сохранения · {location}</DialogDescription>
+        <DialogTitle className="text-lg font-semibold">{heading}</DialogTitle>
+        <DialogDescription className="break-words text-[var(--cab-text)]/65">{mode === 'rename' ? 'Папка · ' : 'Место сохранения · '}{location}</DialogDescription>
         <form className="space-y-4" onSubmit={(event) => void submit(event)}>
           {!isFolder && (
             <label className="block space-y-1.5">
@@ -65,13 +71,56 @@ export function DocumentCreateDialog({ mode, folderId, location, onClose, onCrea
           <div className="flex justify-end gap-2">
             <button type="button" className="rounded-lg px-3 py-2 hover:bg-current/5" onClick={onClose} disabled={saving}>Отмена</button>
             <button type="submit" disabled={saving || !name.trim() || (!isFolder && !file)} className="inline-flex items-center gap-2 rounded-lg bg-[var(--plasma-color,#3b6e8f)] px-3 py-2 font-semibold text-white disabled:opacity-50">
-              {saving && <Spinner />}{isFolder ? 'Создать папку' : 'Загрузить'}
+              {saving && <Spinner />}{submitLabel}
             </button>
           </div>
         </form>
       </DialogContent>
     </Dialog>
   )
+}
+
+interface DocumentDeleteDialogProps {
+  kind: DocumentKind
+  id: number
+  title: string
+  onClose: () => void
+  onDeleted: () => void
+}
+
+export function DocumentDeleteDialog({ kind, id, title, onClose, onDeleted }: DocumentDeleteDialogProps) {
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const isFolder = kind === 'folders'
+
+  async function remove() {
+    setSaving(true)
+    setError('')
+    try {
+      await deleteDocumentItem(kind, id)
+      onDeleted()
+    } catch (reason) {
+      setError(documentError(reason, 'Не удалось удалить.'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose() }}>
+    <DialogContent className={dialogClass} showCloseButton={false}>
+      <DialogTitle className="text-lg font-semibold">{isFolder ? 'Удалить папку?' : 'Удалить файл?'}</DialogTitle>
+      <DialogDescription className="break-words text-[var(--cab-text)]/75">
+        {isFolder ? `Папка «${title}» будет удалена со всеми вложенными папками и файлами.` : `Файл «${title}» будет удалён.`}
+      </DialogDescription>
+      {error && <p role="alert" className="text-red-500">{error}</p>}
+      <div className="flex justify-end gap-2">
+        <button type="button" className="rounded-lg px-3 py-2 hover:bg-current/5" onClick={onClose} disabled={saving}>Отмена</button>
+        <button type="button" disabled={saving} className="inline-flex items-center gap-2 rounded-lg bg-red-700 px-3 py-2 font-semibold text-white disabled:opacity-50" onClick={() => void remove()}>
+          {saving && <Spinner />}Удалить
+        </button>
+      </div>
+    </DialogContent>
+  </Dialog>
 }
 
 interface DocumentPreviewProps {

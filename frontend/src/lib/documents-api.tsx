@@ -33,6 +33,7 @@ export interface DocumentItem extends SharingState {
 }
 
 export interface DocumentDirectory {
+  sharing_blocked: boolean
   is_effectively_shared: boolean
   breadcrumbs: FolderBreadcrumb[]
   folders: FolderItem[]
@@ -67,6 +68,14 @@ export async function uploadDocument(file: File, title: string, folderId: number
 
 export async function setDocumentSharing(kind: DocumentKind, id: number, isShared: boolean): Promise<void> {
   await apiClient.patch(`/documents/${kind}/${id}/sharing`, { is_shared: isShared })
+}
+
+export async function renameDocumentFolder(id: number, name: string): Promise<void> {
+  await apiClient.patch(`/documents/folders/${id}`, { name })
+}
+
+export async function deleteDocumentItem(kind: DocumentKind, id: number): Promise<void> {
+  await apiClient.delete(`/documents/${kind}/${id}`)
 }
 
 export async function fetchDocumentPreviewUrl(id: number, signal: AbortSignal): Promise<string> {
