@@ -1,7 +1,7 @@
 from typing import List, Optional, Tuple
-from sqlalchemy import case, func, or_, select, union
+from sqlalchemy import case, delete, func, or_, select, union, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 from src.models.documents import Document, DocumentFolder
 from src.models.user import User
 
@@ -122,20 +122,78 @@ class DocumentRepository:
             next_id = folder.parent_id
         return list(reversed(result))
 
-    @staticmethod
-    def _shared_folders(user_id: int | None = None):
-        """Include explicitly shared folders and all descendants, once each."""
-        seed = select(DocumentFolder.id, DocumentFolder.user_id).where(
-            DocumentFolder.is_shared.is_(True)
+    async def lock_owner(self, user_id: int) -> None:
+        await self.db.execute(
+            select(User.id).where(User.id == user_id).with_for_update()
         )
+
+    @staticmethod
+    def _subtree(user_id: int, folder_id: int):
+        subtree = (
+            select(DocumentFolder.id)
+            .where(DocumentFolder.user_id == user_id, DocumentFolder.id == folder_id)
+            .cte(recursive=True)
+        )
+        return subtree.union(
+            select(DocumentFolder.id)
+            .join(subtree, DocumentFolder.parent_id == subtree.c.id)
+            .where(DocumentFolder.user_id == user_id)
+        )
+
+    async def unblock_subfolders(self, user_id: int, folder_id: int) -> None:
+        subtree = self._subtree(user_id, folder_id)
+        await self.db.execute(
+            update(DocumentFolder)
+            .where(
+                DocumentFolder.id.in_(select(subtree.c.id)),
+                DocumentFolder.id != folder_id,
+                DocumentFolder.blocks_sharing.is_(True),
+            )
+            .values(blocks_sharing=False)
+            .execution_options(synchronize_session=False)
+        )
+
+    async def delete_subtree(self, user_id: int, folder_id: int) -> list[str]:
+        subtree = self._subtree(user_id, folder_id)
+        ids = select(subtree.c.id)
+        files = await self.db.scalars(
+            delete(Document)
+            .where(Document.user_id == user_id, Document.folder_id.in_(ids))
+            .returning(Document.stored_filename)
+            .execution_options(synchronize_session=False)
+        )
+        await self.db.execute(
+            delete(DocumentFolder)
+            .where(DocumentFolder.id.in_(ids))
+            .execution_options(synchronize_session=False)
+        )
+        return list(files)
+
+    @staticmethod
+    def _folder_visibility(user_id: int | None = None):
+        folder = DocumentFolder
+        root = select(
+            folder.id,
+            folder.user_id,
+            folder.blocks_sharing.label("blocked"),
+            (folder.is_shared & ~folder.blocks_sharing).label("visible"),
+        ).where(folder.parent_id.is_(None))
         if user_id is not None:
-            seed = seed.where(DocumentFolder.user_id == user_id)
-        shared = seed.cte(recursive=True)
-        return shared.union(
-            select(DocumentFolder.id, DocumentFolder.user_id).join(
-                shared,
-                (DocumentFolder.parent_id == shared.c.id)
-                & (DocumentFolder.user_id == shared.c.user_id),
+            root = root.where(folder.user_id == user_id)
+        visibility = root.cte(recursive=True)
+        child = aliased(DocumentFolder)
+        blocked = visibility.c.blocked | child.blocks_sharing
+        visible = (visibility.c.visible | child.is_shared) & ~blocked
+        return visibility.union_all(
+            select(
+                child.id,
+                child.user_id,
+                blocked,
+                visible,
+            ).join(
+                visibility,
+                (child.parent_id == visibility.c.id)
+                & (child.user_id == visibility.c.user_id),
             )
         )
 
@@ -144,7 +202,7 @@ class DocumentRepository:
         user_id: int,
         folder_id: int | None,
         *,
-        shared_root: bool,
+        shared_only: bool,
     ) -> tuple[list[DocumentFolder], list[Document]]:
         folders = select(DocumentFolder).where(DocumentFolder.user_id == user_id)
         files = (
@@ -152,25 +210,32 @@ class DocumentRepository:
             .options(selectinload(Document.user))
             .where(Document.user_id == user_id)
         )
-        if shared_root:
-            shared_ids = select(self._shared_folders(user_id).c.id)
+        if shared_only and folder_id is None:
+            visibility = self._folder_visibility(user_id)
+            visible_ids = select(visibility.c.id).where(visibility.c.visible)
             folders = folders.where(
-                DocumentFolder.is_shared.is_(True),
+                DocumentFolder.id.in_(visible_ids),
                 or_(
                     DocumentFolder.parent_id.is_(None),
-                    DocumentFolder.parent_id.not_in(shared_ids),
+                    DocumentFolder.parent_id.not_in(visible_ids),
                 ),
             )
             files = files.where(
                 Document.is_shared.is_(True),
                 or_(
                     Document.folder_id.is_(None),
-                    Document.folder_id.not_in(shared_ids),
+                    Document.folder_id.not_in(
+                        select(visibility.c.id).where(
+                            visibility.c.visible | visibility.c.blocked
+                        )
+                    ),
                 ),
             )
         else:
             folders = folders.where(DocumentFolder.parent_id == folder_id)
             files = files.where(Document.folder_id == folder_id)
+            if shared_only:
+                folders = folders.where(DocumentFolder.blocks_sharing.is_(False))
         folder_rows = await self.db.scalars(
             folders.order_by(func.lower(DocumentFolder.name), DocumentFolder.id)
         )
@@ -184,11 +249,17 @@ class DocumentRepository:
     ) -> list[User]:
         stmt = select(User).where(User.id != current_user_id)
         if shared_only:
+            visibility = self._folder_visibility()
+            blocked_ids = select(visibility.c.id).where(visibility.c.blocked)
             shared_owners = union(
-                select(DocumentFolder.user_id).where(
-                    DocumentFolder.is_shared.is_(True)
+                select(visibility.c.user_id).where(visibility.c.visible),
+                select(Document.user_id).where(
+                    Document.is_shared.is_(True),
+                    or_(
+                        Document.folder_id.is_(None),
+                        Document.folder_id.not_in(blocked_ids),
+                    ),
                 ),
-                select(Document.user_id).where(Document.is_shared.is_(True)),
             )
             stmt = stmt.where(User.id.in_(shared_owners))
         return list(

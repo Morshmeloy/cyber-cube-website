@@ -32,6 +32,7 @@ class DocumentFolder(Base):
     parent_id = Column(Integer, nullable=True)
     name = Column(String(200), nullable=False)
     is_shared = Column(Boolean, server_default=false(), nullable=False)
+    blocks_sharing = Column(Boolean, server_default=false(), nullable=False)
 
 
 class Document(Base):

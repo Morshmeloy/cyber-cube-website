@@ -13,6 +13,7 @@ from src.schemas.documents import (
     DocumentResponse,
     FolderCreate,
     FolderEntry,
+    FolderRename,
     SharingUpdate,
     UserDocumentsSummary,
 )
@@ -112,6 +113,28 @@ async def set_sharing(
     db: AsyncSession = Depends(get_db),
 ):
     await DocumentService(db).set_sharing(current_user, kind, item_id, data.is_shared)
+    return Response(status_code=204)
+
+
+@router.patch("/folders/{folder_id}", status_code=204)
+async def rename_folder(
+    folder_id: int,
+    data: FolderRename,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await DocumentService(db).rename_folder(current_user, folder_id, data.name)
+    return Response(status_code=204)
+
+
+@router.delete("/{kind}/{item_id}", status_code=204)
+async def delete_item(
+    kind: Literal["folders", "files"],
+    item_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await DocumentService(db).delete_item(current_user, kind, item_id)
     return Response(status_code=204)
 
 

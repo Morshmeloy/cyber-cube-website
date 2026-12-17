@@ -38,8 +38,11 @@ class UserDocumentsSummary(BaseModel):
     document_count: int
 
 
-class FolderCreate(BaseModel):
+class FolderRename(BaseModel):
     name: str = Field(min_length=1, max_length=200)
+
+
+class FolderCreate(FolderRename):
     parent_id: int | None = Field(default=None, gt=0)
 
 
@@ -69,6 +72,7 @@ class DocumentEntry(DocumentResponse):
 
 
 class DocumentDirectory(BaseModel):
+    sharing_blocked: bool
     is_effectively_shared: bool
     breadcrumbs: list[FolderBreadcrumb]
     folders: list[FolderEntry]
