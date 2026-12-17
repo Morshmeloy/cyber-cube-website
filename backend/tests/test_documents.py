@@ -192,20 +192,18 @@ class DocumentAccessTests(unittest.IsolatedAsyncioTestCase):
         download = await self.client.get(download_path, headers=self.headers["peer"])
         self.assertEqual(download.content, PNG)
         self.assertEqual(download.headers["cache-control"], "private, no-store")
+        # Closing the parent revokes even an individually shared descendant.
+        self.assertEqual((await self.share("files", inherited_id)).status_code, 204)
         self.assertEqual((await self.share("folders", shared, False)).status_code, 204)
-        self.assertEqual(
-            (
-                await self.client.get(download_path, headers=self.headers["peer"])
-            ).status_code,
-            200,
-        )
-        self.assertEqual((await self.share("folders", nested, False)).status_code, 204)
-        self.assertEqual(
-            (
-                await self.client.get(download_path, headers=self.headers["peer"])
-            ).status_code,
-            404,
-        )
+        self.assertEqual((await self.browse("peer", "shared", nested)).status_code, 404)
+        for action in ("view", "download"):
+            denied = await self.client.get(
+                f"{DOCUMENTS}/{inherited_id}/{action}",
+                headers=self.headers["peer"],
+            )
+            self.assertEqual(denied.status_code, 404)
+        self.assertEqual((await self.share("files", inherited_id)).status_code, 409)
+        self.assertEqual((await self.share("folders", nested)).status_code, 409)
         self.assertEqual(
             (
                 await self.client.get(download_path, headers=self.headers["reviewer"])
@@ -217,6 +215,80 @@ class DocumentAccessTests(unittest.IsolatedAsyncioTestCase):
             f"{DOCUMENTS}/browser/users", headers=self.headers["peer"]
         )
         self.assertNotIn(self.user_ids["owner"], {row["id"] for row in roster.json()})
+
+        # A nested folder can be closed under an open parent, then reopened
+        # along with everything else when the parent is opened again.
+        self.assertEqual((await self.share("folders", shared)).status_code, 204)
+        self.assertEqual((await self.share("folders", nested, False)).status_code, 204)
+        contents = await self.browse("peer", "shared", shared)
+        self.assertEqual(contents.status_code, 200, contents.text)
+        self.assertEqual(contents.json()["folders"], [])
+        self.assertEqual(
+            (
+                await self.client.get(download_path, headers=self.headers["peer"])
+            ).status_code,
+            404,
+        )
+        self.assertEqual((await self.share("folders", shared, False)).status_code, 204)
+        self.assertEqual((await self.share("folders", shared)).status_code, 204)
+        self.assertEqual(
+            (
+                await self.client.get(download_path, headers=self.headers["peer"])
+            ).status_code,
+            200,
+        )
+
+    async def test_owner_can_rename_folder_and_delete_file_or_folder_tree(self):
+        folder_id = await self.folder("Старое название")
+        nested_id = await self.folder("Подпапка", folder_id)
+        file_response = await self.upload("Файл в подпапке", folder_id=nested_id)
+        self.assertEqual(file_response.status_code, 201, file_response.text)
+        file_id = file_response.json()["id"]
+        root_response = await self.upload("Файл в корне")
+        self.assertEqual(root_response.status_code, 201, root_response.text)
+        root_file_id = root_response.json()["id"]
+        rename_path = f"{DOCUMENTS}/folders/{folder_id}"
+        delete_file_path = f"{DOCUMENTS}/files/{root_file_id}"
+        for role in ("peer", "reviewer"):
+            for response in (
+                await self.client.patch(
+                    rename_path, json={"name": "Чужое имя"}, headers=self.headers[role]
+                ),
+                await self.client.delete(rename_path, headers=self.headers[role]),
+                await self.client.delete(delete_file_path, headers=self.headers[role]),
+            ):
+                self.assertEqual(response.status_code, 404)
+        renamed = await self.client.patch(
+            rename_path, json={"name": "Новое название"}, headers=self.headers["owner"]
+        )
+        self.assertEqual(renamed.status_code, 204, renamed.text)
+        directory = await self.browse("owner", "mine", nested_id)
+        self.assertEqual(directory.json()["breadcrumbs"][0]["name"], "Новое название")
+        self.assertEqual(len(list(self.storage.iterdir())), 2)
+        self.assertEqual(
+            (
+                await self.client.delete(
+                    delete_file_path, headers=self.headers["owner"]
+                )
+            ).status_code,
+            204,
+        )
+        self.assertEqual(len(list(self.storage.iterdir())), 1)
+        deleted = await self.client.delete(rename_path, headers=self.headers["owner"])
+        self.assertEqual(deleted.status_code, 204, deleted.text)
+        self.assertEqual(list(self.storage.iterdir()), [])
+        self.assertEqual(
+            (await self.browse("owner", "mine", nested_id)).status_code, 404
+        )
+        self.assertEqual(
+            (
+                await self.client.get(
+                    f"{DOCUMENTS}/{file_id}/download",
+                    headers=self.headers["owner"],
+                )
+            ).status_code,
+            404,
+        )
 
     async def test_roster_includes_empty_public_folder_and_respects_rights(self):
         roster_path = f"{DOCUMENTS}/browser/users"
