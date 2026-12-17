@@ -27,6 +27,7 @@ class DocumentPageResponse(BaseModel):
 
 class DocumentUploadForm(BaseModel):
     """Данные формы загрузки (сам файл идёт отдельно, через multipart — не сюда)."""
+
     title: str = Field(..., min_length=1, max_length=200)
 
 
@@ -35,3 +36,40 @@ class UserDocumentsSummary(BaseModel):
     username: str
     full_name: Optional[str]
     document_count: int
+
+
+class FolderCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    parent_id: int | None = Field(default=None, gt=0)
+
+
+class SharingUpdate(BaseModel):
+    is_shared: bool
+
+
+class DocumentOwner(BaseModel):
+    id: int
+    username: str
+    full_name: str | None
+
+
+class FolderBreadcrumb(BaseModel):
+    id: int
+    name: str
+
+
+class FolderEntry(FolderBreadcrumb):
+    is_shared: bool
+    is_effectively_shared: bool
+
+
+class DocumentEntry(DocumentResponse):
+    is_shared: bool
+    is_effectively_shared: bool
+
+
+class DocumentDirectory(BaseModel):
+    is_effectively_shared: bool
+    breadcrumbs: list[FolderBreadcrumb]
+    folders: list[FolderEntry]
+    files: list[DocumentEntry]

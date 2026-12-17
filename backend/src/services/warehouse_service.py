@@ -495,7 +495,7 @@ class WarehouseService:
 
     async def list_audit_log(self, current_user: User) -> list[AuditLogResponse]:
         _require_view(current_user)
-        entries = await self.audit_repo.get_all()
+        entries = await self.audit_repo.get_all(exclude_entity_types=("document", "document_folder"))
         return [_audit_to_response(entry) for entry in entries]
 
     async def list_exports(

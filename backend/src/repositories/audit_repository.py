@@ -16,6 +16,8 @@ class AuditRepository:
         entity_type: str,
         entity_id: Optional[int] = None,
         details: Optional[dict[str, Any]] = None,
+        *,
+        commit: bool = True,
     ) -> AuditLog:
         entry = AuditLog(
             user_id=user_id,
@@ -25,14 +27,23 @@ class AuditRepository:
             details=details,
         )
         self.db.add(entry)
-        await self.db.commit()
-        await self.db.refresh(entry)
+        if commit:
+            await self.db.commit()
+            await self.db.refresh(entry)
         return entry
 
-    async def get_all(self, skip: int = 0, limit: int = 200) -> list[AuditLog]:
+    async def get_all(
+        self,
+        skip: int = 0,
+        limit: int = 200,
+        *,
+        exclude_entity_types: tuple[str, ...] = (),
+    ) -> list[AuditLog]:
+        stmt = select(AuditLog)
+        if exclude_entity_types:
+            stmt = stmt.where(AuditLog.entity_type.not_in(exclude_entity_types))
         result = await self.db.execute(
-            select(AuditLog)
-            .options(selectinload(AuditLog.user))
+            stmt.options(selectinload(AuditLog.user))
             .order_by(AuditLog.created_at.desc())
             .offset(skip)
             .limit(limit)

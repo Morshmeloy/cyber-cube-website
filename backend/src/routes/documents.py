@@ -1,26 +1,39 @@
-from urllib.parse import quote
-from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException
+from fastapi import APIRouter, Depends, UploadFile, File, Form, Query, Response
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from typing import List
+from typing import List, Literal
 from src.core.database import get_db
 from src.core.dependencies import get_current_user
 from src.models.user import User
-from src.services.document_service import DocumentService, is_document_previewable
-from src.schemas.documents import DocumentResponse, DocumentPageResponse, UserDocumentsSummary
+from src.services.document_service import DocumentScope, DocumentService
+from src.schemas.documents import (
+    DocumentDirectory,
+    DocumentOwner,
+    DocumentPageResponse,
+    DocumentResponse,
+    FolderCreate,
+    FolderEntry,
+    SharingUpdate,
+    UserDocumentsSummary,
+)
 
 router = APIRouter(prefix="/documents", tags=["documents"])
+_FILE_HEADERS = {
+    "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff",
+}
 
 
 @router.post("", response_model=DocumentResponse, status_code=201)
 async def upload_document(
     file: UploadFile = File(...),
-    title: str = Form(...),
+    title: str = Form(..., min_length=1, max_length=200),
+    folder_id: int | None = Form(None, gt=0),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     service = DocumentService(db)
-    return await service.upload(file, title, current_user)
+    return await service.upload(file, title, current_user, folder_id)
 
 
 @router.get("/me", response_model=DocumentPageResponse)
@@ -52,7 +65,54 @@ async def get_documents_for_user(
     db: AsyncSession = Depends(get_db),
 ):
     service = DocumentService(db)
-    return await service.list_documents_for_user(user_id, current_user, page=page, page_size=page_size)
+    return await service.list_documents_for_user(
+        user_id, current_user, page=page, page_size=page_size
+    )
+
+
+@router.get("/browser/users", response_model=list[DocumentOwner])
+async def browse_owners(
+    scope: Literal["shared", "all"] = "shared",
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await DocumentService(db).list_browser_owners(
+        current_user, shared_only=scope == "shared"
+    )
+
+
+@router.get("/browser/users/{user_id}", response_model=DocumentDirectory)
+async def browse_directory(
+    user_id: int,
+    scope: DocumentScope = "shared",
+    folder_id: int | None = Query(None, gt=0),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await DocumentService(db).browse(current_user, user_id, folder_id, scope)
+
+
+@router.post("/folders", response_model=FolderEntry, status_code=201)
+async def create_folder(
+    data: FolderCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await DocumentService(db).create_folder(
+        current_user, data.name, data.parent_id
+    )
+
+
+@router.patch("/{kind}/{item_id}/sharing", status_code=204)
+async def set_sharing(
+    kind: Literal["folders", "files"],
+    item_id: int,
+    data: SharingUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await DocumentService(db).set_sharing(current_user, kind, item_id, data.is_shared)
+    return Response(status_code=204)
 
 
 @router.get("/{document_id}/view")
@@ -63,12 +123,12 @@ async def view_document(
 ):
     service = DocumentService(db)
     doc, path = await service.get_document_file(document_id, current_user)
-    if not is_document_previewable(doc.content_type):
-        raise HTTPException(status_code=400, detail="Этот формат нельзя просмотреть в браузере — только скачать")
     return FileResponse(
         path,
-        media_type=doc.content_type,
-        headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(doc.original_filename)}"},
+        media_type=service.preview_content_type(doc, path),
+        filename=doc.original_filename,
+        content_disposition_type="inline",
+        headers=_FILE_HEADERS,
     )
 
 
@@ -78,14 +138,10 @@ async def download_document(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    service = DocumentService(db)
-    doc, path = await service.get_document_file(document_id, current_user)
+    doc, path = await DocumentService(db).get_document_file(document_id, current_user)
     return FileResponse(
         path,
-        media_type=doc.content_type,
-        headers={
-            "Content-Disposition": (
-                f"attachment; filename={doc.stored_filename}; filename*=UTF-8''{quote(doc.original_filename)}"
-            )
-        },
+        media_type="application/octet-stream",
+        filename=doc.original_filename,
+        headers=_FILE_HEADERS,
     )
