@@ -1,124 +1,97 @@
+import axios from 'axios'
 import { apiClient } from './http-client.tsx'
 
-export interface DocumentItem {
-  id: number
-  title: string
-  originalFilename: string
-  contentType: string
-  sizeBytes: number
-  isPreviewable: boolean
-  createdAt: string
-  userId: number
-  username: string
-}
+export type DocumentScope = 'mine' | 'shared' | 'all'
+export type DocumentKind = 'folders' | 'files'
 
-export interface UserDocumentsSummary {
+export interface DocumentOwner {
   id: number
   username: string
-  fullName: string | null
-  documentCount: number
+  full_name: string | null
 }
 
-export interface Page<T> {
-  items: T[]
-  total: number
-  page: number
-  pageSize: number
-}
-
-interface DocumentDto {
+export interface SharingState {
   id: number
+  is_shared: boolean
+  is_effectively_shared: boolean
+}
+
+interface FolderBreadcrumb {
+  id: number
+  name: string
+}
+
+export type FolderItem = FolderBreadcrumb & SharingState
+
+export interface DocumentItem extends SharingState {
   title: string
   original_filename: string
   content_type: string
   size_bytes: number
   is_previewable: boolean
   created_at: string
-  user_id: number
-  username: string
 }
 
-interface UserDocumentsSummaryDto {
-  id: number
-  username: string
-  full_name: string | null
-  document_count: number
+export interface DocumentDirectory {
+  is_effectively_shared: boolean
+  breadcrumbs: FolderBreadcrumb[]
+  folders: FolderItem[]
+  files: DocumentItem[]
 }
 
-interface PageDto<T> {
-  items: T[]
-  total: number
-  page: number
-  page_size: number
+export async function fetchDocumentDirectory(
+  ownerId: number, scope: DocumentScope, folderId: number | null, signal: AbortSignal,
+): Promise<DocumentDirectory> {
+  const { data } = await apiClient.get<DocumentDirectory>(`/documents/browser/users/${ownerId}`, {
+    params: { scope, folder_id: folderId ?? undefined }, signal,
+  })
+  return data
 }
 
-function fromDocumentDto(dto: DocumentDto): DocumentItem {
-  return {
-    id: dto.id,
-    title: dto.title,
-    originalFilename: dto.original_filename,
-    contentType: dto.content_type,
-    sizeBytes: dto.size_bytes,
-    isPreviewable: dto.is_previewable,
-    createdAt: dto.created_at,
-    userId: dto.user_id,
-    username: dto.username,
-  }
+export async function fetchDocumentOwners(scope: 'shared' | 'all', signal: AbortSignal): Promise<DocumentOwner[]> {
+  const { data } = await apiClient.get<DocumentOwner[]>('/documents/browser/users', { params: { scope }, signal })
+  return data
 }
 
-function fromUserSummaryDto(dto: UserDocumentsSummaryDto): UserDocumentsSummary {
-  return { id: dto.id, username: dto.username, fullName: dto.full_name, documentCount: dto.document_count }
+export async function createDocumentFolder(name: string, parentId: number | null): Promise<void> {
+  await apiClient.post('/documents/folders', { name, parent_id: parentId })
 }
 
-function fromPage(dto: PageDto<DocumentDto>): Page<DocumentItem> {
-  return { items: dto.items.map(fromDocumentDto), total: dto.total, page: dto.page, pageSize: dto.page_size }
-}
-
-export async function uploadDocument(file: File, title: string): Promise<DocumentItem> {
+export async function uploadDocument(file: File, title: string, folderId: number | null): Promise<void> {
   const form = new FormData()
   form.append('file', file)
   form.append('title', title)
-  const response = await apiClient.post<DocumentDto>('/documents', form, {
-    headers: { 'Content-Type': 'multipart/form-data' },
-  })
-  return fromDocumentDto(response.data)
+  if (folderId !== null) form.append('folder_id', String(folderId))
+  await apiClient.post('/documents', form)
 }
 
-export async function fetchMyDocuments(page = 1, pageSize = 10): Promise<Page<DocumentItem>> {
-  const response = await apiClient.get<PageDto<DocumentDto>>('/documents/me', { params: { page, page_size: pageSize } })
-  return fromPage(response.data)
+export async function setDocumentSharing(kind: DocumentKind, id: number, isShared: boolean): Promise<void> {
+  await apiClient.patch(`/documents/${kind}/${id}/sharing`, { is_shared: isShared })
 }
 
-export async function fetchDocumentsRoster(): Promise<UserDocumentsSummary[]> {
-  const response = await apiClient.get<UserDocumentsSummaryDto[]>('/documents/users')
-  return response.data.map(fromUserSummaryDto)
+export async function fetchDocumentPreviewUrl(id: number, signal: AbortSignal): Promise<string> {
+  const response = await apiClient.get<Blob>(`/documents/${id}/view`, { responseType: 'blob', signal })
+  return URL.createObjectURL(response.data)
 }
 
-export async function fetchDocumentsForUser(userId: number, page = 1, pageSize = 10): Promise<Page<DocumentItem>> {
-  const response = await apiClient.get<PageDto<DocumentDto>>(`/documents/users/${userId}`, { params: { page, page_size: pageSize } })
-  return fromPage(response.data)
-}
-
-/** Возвращает blob-URL для инлайн-просмотра (iframe/img) — не запускает скачивание.
- * Прямая навигация браузером (<a href>) сюда не подойдёт: авторизация — Bearer-токен
- * в заголовке, а не cookie, обычная ссылка его не передаст, нужен запрос через apiClient. */
-export async function fetchDocumentPreviewUrl(id: number): Promise<string> {
-  const response = await apiClient.get(`/documents/${id}/view`, { responseType: 'blob' })
-  return URL.createObjectURL(response.data as Blob)
-}
-
-export async function downloadDocument(id: number, fallbackFilename: string): Promise<void> {
-  const response = await apiClient.get(`/documents/${id}/download`, { responseType: 'blob' })
-  const disposition = response.headers['content-disposition'] as string | undefined
-  const match = disposition?.match(/filename\*=UTF-8''([^;]+)/i)
-  const filename = match ? decodeURIComponent(match[1]) : fallbackFilename
-
-  const url = URL.createObjectURL(response.data as Blob)
+export async function downloadDocument(id: number, filename: string): Promise<void> {
+  const response = await apiClient.get<Blob>(`/documents/${id}/download`, { responseType: 'blob' })
+  const url = URL.createObjectURL(response.data)
   const link = document.createElement('a')
   link.href = url
   link.download = filename
   document.body.appendChild(link)
   link.click()
   link.remove()
-  URL.revokeObjectURL(url)
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+export function documentError(error: unknown, fallback: string): string {
+  if (!axios.isAxiosError(error)) return fallback
+  if (!error.response) return 'Не удалось подключиться к серверу.'
+  const { status, data } = error.response
+  if (status === 403 || status === 404) return 'Запись недоступна или больше не существует.'
+  if (status === 413) return 'Файл превышает лимит загрузки в 9 МиБ.'
+  if (typeof data?.detail === 'string') return data.detail
+  return fallback
 }
